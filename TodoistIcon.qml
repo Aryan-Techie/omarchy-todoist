@@ -1,5 +1,6 @@
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 
 // Todoist's checklist motif (three tapered bars), hand-drawn like
 // DropboxIcon.qml/TailscaleIcon.qml rather than imported from the fixed-
@@ -10,7 +11,7 @@ Item {
   id: root
 
   property real iconSize: Style.font.icon
-  property color color: Color.foreground
+  property color color: Commons.Color.foreground
 
   implicitWidth: iconSize
   implicitHeight: iconSize
