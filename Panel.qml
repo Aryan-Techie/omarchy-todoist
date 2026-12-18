@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 import "Model.js" as Model
 
@@ -134,7 +135,7 @@ Panel {
   property string keybindApplyStatus: ""
   property string keybindApplyError: ""
 
-  readonly property color contentForeground: bar ? bar.foreground : Color.foreground
+  readonly property color contentForeground: bar ? bar.foreground : Commons.Color.foreground
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
 
   readonly property string quickViewLabel: root.quickView === "inbox" ? "INBOX"
@@ -1243,7 +1244,7 @@ Panel {
       anchors.margins: -Style.spacing.xs
       radius: Style.cornerRadius
       visible: row.hasCursor
-      color: Style.hoverFillFor(root.contentForeground, Color.accent)
+      color: Style.hoverFillFor(root.contentForeground, Commons.Color.accent)
     }
 
     PanelActionButton {
@@ -1295,7 +1296,7 @@ Panel {
         height: visible ? implicitHeight : 0
         width: parent.width
         text: row.dueLabel
-        color: row.overdue ? Color.urgent : Qt.darker(root.contentForeground, 1.5)
+        color: row.overdue ? Commons.Color.urgent : Qt.darker(root.contentForeground, 1.5)
         wrapMode: Text.WordWrap
         font.family: root.contentFontFamily
         font.pixelSize: Style.font.caption
@@ -1534,7 +1535,7 @@ Panel {
               Layout.preferredWidth: statsGrid.cellWidth
               horizontalAlignment: Text.AlignRight
               text: String(root.overdueCount)
-              color: root.overdueCount > 0 ? Color.urgent : root.contentForeground
+              color: root.overdueCount > 0 ? Commons.Color.urgent : root.contentForeground
             }
 
             StatLabel { text: "VIEW"; Layout.preferredWidth: statsGrid.cellWidth }
@@ -1787,7 +1788,7 @@ Panel {
                   width: parent.width
                   height: Style.spacing.controlHeight + Style.spacing.sm * 2
                   radius: Style.cornerRadius
-                  color: Style.hoverFillFor(root.contentForeground, Color.accent)
+                  color: Style.hoverFillFor(root.contentForeground, Commons.Color.accent)
                   border.width: 1
                   border.color: Qt.rgba(root.contentForeground.r, root.contentForeground.g, root.contentForeground.b, 0.4)
 
@@ -1810,7 +1811,7 @@ Panel {
                 Text {
                   width: parent.width
                   text: root.keybindRecordError !== "" ? root.keybindRecordError : "Hold your modifiers and press a key. Esc cancels."
-                  color: root.keybindRecordError !== "" ? Color.urgent : Qt.darker(root.contentForeground, 1.4)
+                  color: root.keybindRecordError !== "" ? Commons.Color.urgent : Qt.darker(root.contentForeground, 1.4)
                   wrapMode: Text.WordWrap
                   font.family: root.contentFontFamily
                   font.pixelSize: Style.font.caption
@@ -1838,7 +1839,7 @@ Panel {
                 visible: root.keybindApplyStatus === "error"
                 width: parent.width
                 text: root.keybindApplyError
-                color: Color.urgent
+                color: Commons.Color.urgent
                 wrapMode: Text.WordWrap
                 font.family: root.contentFontFamily
                 font.pixelSize: Style.font.bodySmall
@@ -1957,7 +1958,7 @@ Panel {
                     anchors.fill: parent
                     radius: Style.cornerRadius
                     color: "transparent"
-                    borderSpec: Border.controlSpec("normal", root.contentForeground, Color.accent)
+                    borderSpec: Border.controlSpec("normal", root.contentForeground, Commons.Color.accent)
                   }
 
                   Text {
@@ -2002,7 +2003,7 @@ Panel {
                     anchors.fill: parent
                     radius: Style.cornerRadius
                     color: "transparent"
-                    borderSpec: Border.controlSpec("normal", root.contentForeground, Color.accent)
+                    borderSpec: Border.controlSpec("normal", root.contentForeground, Commons.Color.accent)
                   }
 
                   Text {
@@ -2192,7 +2193,7 @@ Panel {
               height: visible ? implicitHeight : 0
               width: parent.width
               text: root.errorText
-              color: Color.urgent
+              color: Commons.Color.urgent
               wrapMode: Text.WordWrap
               font.family: root.contentFontFamily
               font.pixelSize: Style.font.bodySmall
@@ -2207,7 +2208,7 @@ Panel {
         anchors.fill: parent
         message: "Delete \"" + root.pendingDeleteTaskContent + "\"?"
         confirmText: "Delete"
-        background: Color.popups.background
+        background: Commons.Color.popups.background
         foreground: root.contentForeground
         onCanceled: root.cancelDeleteTask()
         onConfirmed: root.confirmDeleteTask()
@@ -2231,7 +2232,7 @@ Panel {
 
         Rectangle {
           anchors.fill: parent
-          color: Util.alpha(Color.background, 0.75)
+          color: Util.alpha(Commons.Color.background, 0.75)
 
           MouseArea {
             anchors.fill: parent
@@ -2249,8 +2250,8 @@ Panel {
             width: Math.min(parent.width - Style.space(24), Style.space(340))
             height: Math.min(parent.height - Style.space(24),
               helpCard.contentTopInset + helpCard.contentBottomInset + helpColumn.implicitHeight + Style.space(8))
-            color: Color.popups.background
-            borderSpec: Border.flat(Color.accent, Style.normalBorderWidth)
+            color: Commons.Color.popups.background
+            borderSpec: Border.flat(Commons.Color.accent, Style.normalBorderWidth)
             radius: Style.cornerRadius
             padding: Style.space(16)
 
