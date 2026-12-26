@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell.Io
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Bar entry point: the Todoist mark, plus an optional task count to its
@@ -139,7 +140,7 @@ BarWidget {
         // Matches DropboxIcon/TailscaleIcon's own sizing convention: a bit
         // smaller than a full bar-icon slot so the mark has breathing room.
         iconSize: Style.space(12)
-        color: root.bar ? root.bar.barForeground : Color.foreground
+        color: root.bar ? root.bar.barForeground : Commons.Color.foreground
         opacity: root.hasToken ? 1.0 : 0.6
       }
 
@@ -147,7 +148,7 @@ BarWidget {
         anchors.verticalCenter: parent.verticalCenter
         visible: root.hasToken && root.barCountMode !== "hide"
         text: root.barCountMode !== "hide" ? String(root.barCountValue) : ""
-        color: root.bar ? root.bar.barForeground : Color.foreground
+        color: root.bar ? root.bar.barForeground : Commons.Color.foreground
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: Style.bar.iconFont
         renderType: Text.NativeRendering
