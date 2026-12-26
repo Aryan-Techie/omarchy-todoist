@@ -32,9 +32,15 @@ Panel {
   property bool showTaskMeta: true
   property bool showHeaderQuips: true
   property var projectsById: ({})
-  // "today" | "inbox" | "all" | "custom" — the three tabs plus whatever the
-  // free-form filter field in Settings last applied.
+  // Projects in sidebar order (Model.orderedProjects) for the project
+  // picker, All-view grouping, and quick-add preview.
+  property var projects: []
+  // "today" | "upcoming" | "inbox" | "all" | "project" | "custom" — the
+  // four tabs, a project picked from the project picker (g / #), plus
+  // whatever the free-form filter field in Settings last applied.
   property string quickView: "today"
+  property string projectFilterId: ""
+  property string projectFilterName: ""
   property bool settingsLoaded: false
   property bool settingsView: true
   // Gives keyboard nav a sensible starting point regardless of how Settings
@@ -88,6 +94,60 @@ Panel {
   property bool suppressNextActivate: false
 
   property bool helpOpen: false
+
+  // ---- Transient status line ("Completed … · u to undo", "Moved to
+  //      tomorrow"). Clears itself after a few seconds; the reschedule
+  //      prompt (s) reuses it but stays until answered.
+  property string statusText: ""
+  function flashStatus(text) {
+    root.statusText = text
+    statusClearTimer.restart()
+  }
+
+  // Completed task ids, newest last, so u can reopen them in reverse
+  // order. Capped; nobody undoes 20 completions back.
+  property var undoStack: []
+
+  // s on a selected task waits for one more key (t/m/w/n) to pick a date.
+  property bool schedulePending: false
+
+  // ---- Project picker (g / # to filter by project, m to move the
+  //      selected task). One focused Item handles every key while open,
+  //      same pattern as the help overlay, so no text field or Dropdown
+  //      focus juggling is involved.
+  property bool projectPickerOpen: false
+  property string projectPickerMode: "filter"
+  property string projectPickerQuery: ""
+  property int projectPickerIndex: 0
+  property string projectPickerTaskId: ""
+  readonly property var projectPickerResults: Model.filterProjects(root.projects, root.projectPickerQuery)
+  onProjectPickerOpenChanged: {
+    if (root.projectPickerOpen) Qt.callLater(function() { projectPickerKeys.forceActiveFocus() })
+    else Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  }
+
+  // Transient modes (picker, reschedule prompt, help) don't survive the
+  // panel closing: reopening hands focus to keyCatcher, which would stay
+  // blocked behind an overlay that no longer holds the keyboard.
+  onOpenedChanged: {
+    if (root.opened) return
+    root.projectPickerOpen = false
+    root.projectPickerTaskId = ""
+    root.cancelSchedule()
+    root.helpOpen = false
+  }
+
+  // Label names for the quick-add preview, fetched once when the field is
+  // first focused (and again if it's been a while). Submitting still
+  // fetches fresh labels, so a stale cache only affects the preview.
+  property var labelNamesCache: []
+  property real labelsFetchedAt: 0
+  readonly property var quickAddPreviewParts: Model.quickAddPreview(root.quickAddText, root.projects, root.labelNamesCache)
+
+  // Serialized task updates (edit title, priority, reschedule, move,
+  // reopen): one curl at a time through updateProc, so rapid keypresses
+  // never try to start a Process that's already running.
+  property var mutationQueue: []
   // The help overlay has four separate close paths (Escape, background
   // click, "?" toggle, header button) — one handler here instead of
   // repeating the handoff at each site. Without it, closing the overlay
@@ -139,6 +199,8 @@ Panel {
   readonly property string contentFontFamily: bar ? bar.fontFamily : Style.font.family
 
   readonly property string quickViewLabel: root.quickView === "inbox" ? "INBOX"
+    : root.quickView === "upcoming" ? "NEXT 7 DAYS"
+    : root.quickView === "project" ? ("#" + root.projectFilterName).toUpperCase()
     : root.quickView === "all" ? "ALL TASKS"
     : root.quickView === "custom" ? "CUSTOM FILTER"
     : "TODAY & OVERDUE"
@@ -147,11 +209,15 @@ Panel {
   // (down to a 260px panel width, Settings → Advanced) has much less room
   // than the section-header use of quickViewLabel above.
   readonly property string quickViewShortLabel: root.quickView === "inbox" ? "INBOX"
+    : root.quickView === "upcoming" ? "WEEK"
+    : root.quickView === "project" ? ("#" + root.projectFilterName).toUpperCase()
     : root.quickView === "all" ? "ALL"
     : root.quickView === "custom" ? "CUSTOM"
     : "TODAY"
 
   readonly property string emptyStateMessage: root.quickView === "inbox" ? "Inbox is empty."
+    : root.quickView === "upcoming" ? "Nothing in the next 7 days."
+    : root.quickView === "project" ? "No tasks in this project."
     : root.quickView === "all" ? "No tasks yet."
     : root.quickView === "custom" ? "No tasks match this filter."
     : "Nothing due. You're clear."
@@ -173,13 +239,34 @@ Panel {
     for (var i = 0; i < root.tasks.length; i++) if (Model.taskIsOverdue(root.tasks[i])) n++
     return n
   }
-  readonly property int todayDueCount: root.quickView === "today" ? (root.tasks.length - root.overdueCount) : 0
+  // Row-anchored sections: Overdue/Today on Today, one per day on
+  // Upcoming, one per project on All (once project names are known).
+  // Counts are tallied once per task-list change, not per row.
+  readonly property bool viewHasSections: root.quickView === "today" || root.quickView === "upcoming"
+    || (root.quickView === "all" && root.projects.length > 0)
+  readonly property string todayIso: { root.tasks; return Model.todayIsoDate() }
+  readonly property var sectionKeys: {
+    var keys = []
+    if (!root.viewHasSections) return keys
+    for (var i = 0; i < root.tasks.length; i++) keys.push(Model.sectionKey(root.tasks[i], root.quickView, root.todayIso))
+    return keys
+  }
+  readonly property var sectionCounts: {
+    var counts = {}
+    for (var i = 0; i < root.sectionKeys.length; i++) counts[root.sectionKeys[i]] = (counts[root.sectionKeys[i]] || 0) + 1
+    return counts
+  }
 
   function taskSectionTitle(index) {
-    if (root.quickView !== "today" || index < 0 || index >= root.tasks.length) return ""
-    var isOverdue = Model.taskIsOverdue(root.tasks[index])
-    if (index > 0 && Model.taskIsOverdue(root.tasks[index - 1]) === isOverdue) return ""
-    return isOverdue ? ("OVERDUE · " + root.overdueCount) : ("TODAY · " + root.todayDueCount)
+    if (index < 0 || index >= root.sectionKeys.length) return ""
+    var key = root.sectionKeys[index]
+    if (key === "" || (index > 0 && root.sectionKeys[index - 1] === key)) return ""
+    var label = key
+    if (key.indexOf("P:") === 0) {
+      var name = root.projectsById[key.substring(2)]
+      label = name ? ("#" + name).toUpperCase() : "OTHER"
+    }
+    return label + " · " + root.sectionCounts[key]
   }
 
   // Stats grid shows whenever there's a token, we're not mid-settings, and
@@ -257,7 +344,10 @@ Panel {
     try { parsed = JSON.parse(text || "{}") } catch (e) { parsed = {} }
     if (typeof parsed.apiToken === "string") root.apiToken = parsed.apiToken
     if (typeof parsed.filter === "string") root.filterQuery = Model.sanitizeFilter(parsed.filter)
-    if (typeof parsed.quickView === "string" && ["today", "inbox", "all", "custom"].indexOf(parsed.quickView) !== -1)
+    if (typeof parsed.projectFilterId === "string") root.projectFilterId = parsed.projectFilterId
+    if (typeof parsed.projectFilterName === "string") root.projectFilterName = parsed.projectFilterName
+    if (typeof parsed.quickView === "string" && ["today", "upcoming", "inbox", "all", "custom", "project"].indexOf(parsed.quickView) !== -1
+        && (parsed.quickView !== "project" || root.projectFilterId !== ""))
       root.quickView = parsed.quickView
     if (typeof parsed.keybind === "string") root.keybindCombo = parsed.keybind
     if (typeof parsed.panelWidth === "number") root.panelWidth = Math.max(260, Math.min(700, parsed.panelWidth))
@@ -276,6 +366,8 @@ Panel {
       apiToken: root.apiToken,
       filter: root.filterQuery,
       quickView: root.quickView,
+      projectFilterId: root.projectFilterId,
+      projectFilterName: root.projectFilterName,
       keybind: root.keybindCombo,
       panelWidth: root.panelWidth,
       panelHeight: root.panelHeight,
@@ -425,7 +517,7 @@ Panel {
     refresh()
   }
 
-  readonly property var quickViewOrder: ["today", "inbox", "all"]
+  readonly property var quickViewOrder: ["today", "upcoming", "inbox", "all"]
 
   function cycleQuickView(direction) {
     var idx = root.quickViewOrder.indexOf(root.quickView)
@@ -513,10 +605,182 @@ Panel {
     nextTasks[index] = updated
     root.tasks = nextTasks
 
-    runAuthedCurl(editProc, ["curl", "-fsS", "--max-time", "10", "-K", "-", "-X", "POST",
-      "-H", "Content-Type: application/json",
-      "-d", JSON.stringify({ content: newContent }),
-      root.apiBase + "/tasks/" + encodeURIComponent(task.id)])
+    root.queueMutation("/tasks/" + encodeURIComponent(task.id), { content: newContent }, "")
+  }
+
+  // ---- Serialized task updates. Each item is { path, body, okText };
+  //      updateProc runs them one at a time and refreshes once the queue
+  //      drains.
+  function queueMutation(path, body, okText) {
+    root.mutationQueue.push({ path: path, body: body, okText: okText })
+    root.processMutationQueue()
+  }
+
+  function processMutationQueue() {
+    if (updateProc.running || root.mutationQueue.length === 0) return
+    var item = root.mutationQueue.shift()
+    updateProc.okText = item.okText || ""
+    var cmd = ["curl", "-fsS", "--max-time", "10", "-K", "-", "-X", "POST"]
+    if (item.body) cmd = cmd.concat(["-H", "Content-Type: application/json", "-d", JSON.stringify(item.body)])
+    runAuthedCurl(updateProc, cmd.concat([root.apiBase + item.path]))
+  }
+
+  function selectedTask() {
+    if (!root.taskCursorActive || root.selectedTaskIndex < 0 || root.selectedTaskIndex >= root.tasks.length) return null
+    var task = root.tasks[root.selectedTaskIndex]
+    if (!task || root.completingTaskIds.indexOf(task.id) !== -1) return null
+    return task
+  }
+
+  function replaceTaskLocally(taskId, changes) {
+    var next = root.tasks.slice()
+    for (var i = 0; i < next.length; i++) {
+      if (!next[i] || next[i].id !== taskId) continue
+      var updated = {}
+      for (var key in next[i]) updated[key] = next[i][key]
+      for (var c in changes) updated[c] = changes[c]
+      next[i] = updated
+    }
+    root.tasks = next
+  }
+
+  // ---- Priority (1-4 on the selected task). Keys follow Todoist's own
+  //      p1-p4 naming; the API counts the other way (4 = p1).
+  function setSelectedPriority(level) {
+    var task = root.selectedTask()
+    if (!task) { root.flashStatus("Select a task first (j/k)"); return }
+    var apiPriority = 5 - level
+    if (task.priority === apiPriority) return
+    root.replaceTaskLocally(task.id, { priority: apiPriority })
+    root.queueMutation("/tasks/" + encodeURIComponent(task.id), { priority: apiPriority }, "Priority set to p" + level)
+  }
+
+  // ---- Reschedule (s, then t/m/w/n). Sent as due_string so Todoist's own
+  //      date parser decides what "next week" means, same as the app.
+  readonly property var scheduleChoices: ({
+    "t": { due: "today", label: "today" },
+    "m": { due: "tomorrow", label: "tomorrow" },
+    "w": { due: "next week", label: "next week" },
+    "n": { due: "no date", label: "no date" }
+  })
+
+  function startSchedule() {
+    if (!root.selectedTask()) { root.flashStatus("Select a task first (j/k)"); return }
+    root.schedulePending = true
+    statusClearTimer.stop()
+    root.statusText = "Reschedule: t today · m tomorrow · w next week · n no date"
+  }
+
+  function cancelSchedule() {
+    if (!root.schedulePending) return
+    root.schedulePending = false
+    root.statusText = ""
+  }
+
+  function handleScheduleKey(t) {
+    root.schedulePending = false
+    var choice = root.scheduleChoices[String(t).toLowerCase()]
+    var task = root.selectedTask()
+    if (!choice || !task) { root.statusText = ""; return }
+    root.flashStatus("Rescheduling…")
+    root.queueMutation("/tasks/" + encodeURIComponent(task.id), { due_string: choice.due, due_lang: "en" },
+      choice.due === "no date" ? "Due date removed" : ("Moved to " + choice.label))
+  }
+
+  // ---- Undo completion (u). Covers a completion that hasn't been sent
+  //      yet (just drop it from the queue), one in flight (reopen once the
+  //      close lands), and one already done (reopen now).
+  function undoLastCompletion() {
+    if (root.undoStack.length === 0) { root.flashStatus("Nothing to undo"); return }
+    var stack = root.undoStack.slice()
+    var entry = stack.pop()
+    root.undoStack = stack
+    var queued = root.actionQueue.indexOf(entry.id)
+    root.undoCompleting(entry.id)
+    if (queued !== -1) {
+      root.actionQueue.splice(queued, 1)
+      root.flashStatus("Restored “" + entry.content + "”")
+      return
+    }
+    if (actionProc.running && actionProc.pendingTaskId === entry.id) {
+      actionProc.reopenAfter = entry.id
+      actionProc.reopenContent = entry.content
+      return
+    }
+    root.queueMutation("/tasks/" + encodeURIComponent(entry.id) + "/reopen", null, "Restored “" + entry.content + "”")
+  }
+
+  // ---- Project picker.
+  function openProjectPicker(mode) {
+    if (root.apiToken === "") return
+    if (mode === "move") {
+      var task = root.selectedTask()
+      if (!task) { root.flashStatus("Select a task first (j/k)"); return }
+      root.projectPickerTaskId = task.id
+    }
+    if (root.projects.length === 0) fetchProjects()
+    root.projectPickerMode = mode
+    root.projectPickerQuery = ""
+    root.projectPickerIndex = 0
+    root.projectPickerOpen = true
+  }
+
+  function closeProjectPicker() {
+    root.projectPickerOpen = false
+    root.projectPickerTaskId = ""
+  }
+
+  function moveProjectPickerCursor(delta) {
+    var n = root.projectPickerResults.length
+    if (n === 0) return
+    root.projectPickerIndex = Math.max(0, Math.min(n - 1, root.projectPickerIndex + delta))
+  }
+
+  function chooseProject(project) {
+    if (!project) return
+    var mode = root.projectPickerMode
+    var taskId = root.projectPickerTaskId
+    root.closeProjectPicker()
+    if (mode === "move") {
+      if (taskId === "") return
+      root.queueMutation("/tasks/" + encodeURIComponent(taskId) + "/move", { project_id: project.id }, "Moved to #" + project.name)
+      return
+    }
+    root.projectFilterId = project.id
+    root.projectFilterName = project.name
+    root.quickView = "project"
+    root.selectedTaskIndex = -1
+    root.taskCursorActive = false
+    root.tasks = []
+    persistSettings()
+    refresh()
+  }
+
+  function handleProjectPickerKey(event) {
+    if (event.key === Qt.Key_Escape) { root.closeProjectPicker(); return }
+    if (event.key === Qt.Key_Down || (event.key === Qt.Key_J && (event.modifiers & Qt.ControlModifier))
+        || (event.key === Qt.Key_N && (event.modifiers & Qt.ControlModifier))) { root.moveProjectPickerCursor(1); return }
+    if (event.key === Qt.Key_Up || (event.key === Qt.Key_K && (event.modifiers & Qt.ControlModifier))
+        || (event.key === Qt.Key_P && (event.modifiers & Qt.ControlModifier))) { root.moveProjectPickerCursor(-1); return }
+    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+      root.chooseProject(root.projectPickerResults[root.projectPickerIndex])
+      return
+    }
+    if (event.key === Qt.Key_Backspace) {
+      root.projectPickerQuery = root.projectPickerQuery.slice(0, -1)
+      root.projectPickerIndex = 0
+      return
+    }
+    if (event.text && event.text.length === 1 && event.text >= " " && !(event.modifiers & Qt.ControlModifier)) {
+      root.projectPickerQuery += event.text
+      root.projectPickerIndex = 0
+    }
+  }
+
+  function ensureLabelNames() {
+    if (root.apiToken === "" || labelCacheProc.running) return
+    if (root.labelsFetchedAt !== 0 && Date.now() - root.labelsFetchedAt < 10 * 60 * 1000) return
+    runAuthedCurl(labelCacheProc, ["curl", "-fsS", "--max-time", "10", "-K", "-", Model.pagedUrl(root.apiBase + "/labels", "")])
   }
 
   // ---- Delete (the selected task, via "x" or a task row's delete button).
@@ -566,7 +830,9 @@ Panel {
   // bar badge's independent count) — same three endpoints either way.
   function urlForView(view) {
     if (view === "all") return root.apiBase + "/tasks"
+    if (view === "project") return root.apiBase + "/tasks?project_id=" + encodeURIComponent(root.projectFilterId)
     var query = view === "inbox" ? "#Inbox"
+      : view === "upcoming" ? "overdue | next 7 days"
       : view === "custom" ? root.filterQuery
       : "today | overdue"
     return root.apiBase + "/tasks/filter?query=" + encodeURIComponent(query) + "&lang=en"
@@ -577,23 +843,49 @@ Panel {
       root.settingsView = true
       return
     }
-    if (listProc.running) { root.refreshPending = true; return }
+    if (listProc.running || listProc.busy) { root.refreshPending = true; return }
     root.refreshPending = false
     root.loading = true
     root.errorText = ""
 
-    runAuthedCurl(listProc, ["curl", "-fsS", "--max-time", "10", "-K", "-", root.urlForView(root.quickView)])
+    listProc.busy = true
+    listProc.view = root.quickView
+    listProc.baseUrl = root.urlForView(root.quickView)
+    listProc.accumulated = []
+    listProc.pages = 0
+    fetchListPage("")
     // Fetched once and cached rather than every refresh -- a renamed
-    // project won't show up until the next fetch (token save, toggling the
-    // setting on, or restart). Refetch on every poll if that staleness
-    // ever becomes a real complaint.
-    if (root.showTaskMeta && Object.keys(root.projectsById).length === 0) fetchProjects()
+    // project won't show up until the next fetch (token save or restart).
+    // Projects drive the picker, All-view grouping and the #Project line.
+    if (root.projects.length === 0) fetchProjects()
     // A fetch just actually started — push both poll timers' next tick out
     // from here rather than from whenever the panel happened to open, so a
     // background/interval tick can't land moments after a refresh some
     // other action already triggered.
     openRefreshTimer.restart()
     backgroundRefreshTimer.restart()
+  }
+
+  function fetchListPage(cursor) {
+    runAuthedCurl(listProc, ["curl", "-fsS", "--max-time", "10", "-K", "-", Model.pagedUrl(listProc.baseUrl, cursor)])
+  }
+
+  // Lands a fully paged task list. Keeps the keyboard cursor on the same
+  // task (by id) when the list reshuffles underneath it, instead of on the
+  // same row number.
+  function applyFetchedTasks(results) {
+    var selectedId = ""
+    if (root.selectedTaskIndex >= 0 && root.selectedTaskIndex < root.tasks.length && root.tasks[root.selectedTaskIndex])
+      selectedId = root.tasks[root.selectedTaskIndex].id
+    var sorted = Model.sortedTasks(results)
+    if (root.quickView === "all" && root.projects.length > 0) sorted = Model.groupByProject(sorted, root.projects)
+    root.tasks = sorted
+    if (selectedId !== "") {
+      for (var i = 0; i < sorted.length; i++) if (sorted[i] && sorted[i].id === selectedId) { root.selectedTaskIndex = i; break }
+    }
+    root.errorText = ""
+    root.lastSyncedAt = Date.now()
+    root.refreshBarCount()
   }
 
   // ---- Bar count (Settings → Bar Count). Independent of whichever tab the
@@ -607,7 +899,10 @@ Panel {
       return
     }
     if (barCountProc.running) return
-    runAuthedCurl(barCountProc, ["curl", "-fsS", "--max-time", "10", "-K", "-", root.urlForView(root.barCountMode)])
+    barCountProc.baseUrl = root.urlForView(root.barCountMode)
+    barCountProc.total = 0
+    barCountProc.pages = 0
+    runAuthedCurl(barCountProc, ["curl", "-fsS", "--max-time", "10", "-K", "-", Model.pagedUrl(barCountProc.baseUrl, "")])
   }
 
   function setBarCountMode(mode) {
@@ -621,7 +916,7 @@ Panel {
   //      project_id, so this is the one place that resolves ids to names.
   function fetchProjects() {
     if (root.apiToken === "" || projectsProc.running) return
-    runAuthedCurl(projectsProc, ["curl", "-fsS", "--max-time", "10", "-K", "-", root.apiBase + "/projects"])
+    runAuthedCurl(projectsProc, ["curl", "-fsS", "--max-time", "10", "-K", "-", Model.pagedUrl(root.apiBase + "/projects", "")])
   }
 
   // ---- Quick add. Uses Todoist's own Quick Add parser (/tasks/quick) so
@@ -661,6 +956,11 @@ Panel {
   function requestComplete(taskId) {
     if (taskId === "" || root.completingTaskIds.indexOf(taskId) !== -1) return
     root.completingTaskIds = root.completingTaskIds.concat([taskId])
+    var content = ""
+    for (var i = 0; i < root.tasks.length; i++) if (root.tasks[i] && root.tasks[i].id === taskId) { content = root.tasks[i].content || ""; break }
+    var stack = root.undoStack.concat([{ id: taskId, content: content }])
+    root.undoStack = stack.length > 20 ? stack.slice(stack.length - 20) : stack
+    root.flashStatus("Completed “" + content + "” · u to undo")
     root.pendingRemovalIds.push(taskId)
     root.actionQueue.push(taskId)
     processActionQueue()
@@ -803,37 +1103,63 @@ Panel {
     command: ["chmod", "600", root.settingsPath]
   }
 
+  // Task list, one page per run. The exit handler either starts the next
+  // page (next_cursor) or lands the whole accumulated list at once, so the
+  // list never flickers through partial pages. A page cap keeps a runaway
+  // cursor from looping forever.
   Process {
     id: listProc
+    property string view: ""
+    property string baseUrl: ""
+    property var accumulated: []
+    property int pages: 0
+    // True from the first page request until the list lands or fails,
+    // including the gaps between pages when the Process itself is idle.
+    property bool busy: false
     stdout: StdioCollector {
       id: listOut
       waitForEnd: true
-      onStreamFinished: {
-        root.loading = false
-        var raw = String(text || "").trim()
-        if (raw === "") return
-        try {
-          var parsed = JSON.parse(raw)
-          var results = (parsed && parsed.results) ? parsed.results : []
-          root.tasks = Model.sortedTasks(results)
-          root.errorText = ""
-          root.lastSyncedAt = Date.now()
-          // Keeps the bar badge's "same tab" fast path maximally fresh
-          // without waiting for the next poll tick.
-          root.refreshBarCount()
-        } catch (e) {
-          root.errorText = "Couldn't read the response from Todoist."
-        }
-      }
     }
     stderr: StdioCollector {
       id: listErr
       waitForEnd: true
     }
     onExited: function(exitCode) {
-      root.loading = false
-      if (exitCode !== 0) root.errorText = Model.errorMessageForExit(exitCode, listErr.text)
-      if (root.refreshPending) Qt.callLater(root.refresh)
+      if (exitCode !== 0) {
+        listProc.busy = false
+        root.loading = false
+        root.errorText = Model.errorMessageForExit(exitCode, listErr.text)
+        if (root.refreshPending) Qt.callLater(root.refresh)
+        return
+      }
+      // Wait a tick so listOut has the response if it lagged the exit.
+      Qt.callLater(function() {
+        var parsed = null
+        try { parsed = JSON.parse(String(listOut.text || "").trim()) } catch (e) { parsed = null }
+        if (!parsed) {
+          listProc.busy = false
+          root.loading = false
+          root.errorText = "Couldn't read the response from Todoist."
+          if (root.refreshPending) root.refresh()
+          return
+        }
+        listProc.accumulated = listProc.accumulated.concat(parsed.results || [])
+        listProc.pages += 1
+        // A view switch mid-fetch already queued a fresh refresh; don't
+        // spend more pages on the old view.
+        if (parsed.next_cursor && listProc.pages < 15 && !root.refreshPending) {
+          root.fetchListPage(parsed.next_cursor)
+          return
+        }
+        // Only a complete list lands; a partial one cut short by a pending
+        // refresh is dropped, since that refresh is about to replace it.
+        var complete = !parsed.next_cursor || listProc.pages >= 15
+        listProc.busy = false
+        root.loading = false
+        if (complete && listProc.view === root.quickView && listProc.baseUrl === root.urlForView(root.quickView)) root.applyFetchedTasks(listProc.accumulated)
+        listProc.accumulated = []
+        if (root.refreshPending) root.refresh()
+      })
     }
   }
 
@@ -843,24 +1169,32 @@ Panel {
   // task list is, so it doesn't surface an error anywhere.
   Process {
     id: barCountProc
+    property string baseUrl: ""
+    property int total: 0
+    property int pages: 0
     stdout: StdioCollector {
       id: barCountOut
       waitForEnd: true
-      onStreamFinished: {
-        var raw = String(text || "").trim()
-        if (raw === "") return
-        try {
-          var parsed = JSON.parse(raw)
-          var results = (parsed && parsed.results) ? parsed.results : []
-          root.barCountValue = results.length
-        } catch (e) {
-          // Keep the last known value.
-        }
-      }
     }
     stderr: StdioCollector {
       id: barCountErr
       waitForEnd: true
+    }
+    onExited: function(exitCode) {
+      if (exitCode !== 0) return
+      Qt.callLater(function() {
+        var parsed = null
+        try { parsed = JSON.parse(String(barCountOut.text || "").trim()) } catch (e) { return }
+        if (!parsed) return
+        barCountProc.total += (parsed.results || []).length
+        barCountProc.pages += 1
+        if (parsed.next_cursor && barCountProc.pages < 15) {
+          root.runAuthedCurl(barCountProc, ["curl", "-fsS", "--max-time", "10", "-K", "-",
+            Model.pagedUrl(barCountProc.baseUrl, parsed.next_cursor)])
+          return
+        }
+        root.barCountValue = barCountProc.total
+      })
     }
   }
 
@@ -878,12 +1212,32 @@ Panel {
           var byId = {}
           for (var i = 0; i < results.length; i++) byId[results[i].id] = results[i].name
           root.projectsById = byId
+          root.projects = Model.orderedProjects(results)
+          // The All view groups by project; regroup now that order is known.
+          if (root.quickView === "all" && root.tasks.length > 0)
+            root.tasks = Model.groupByProject(Model.sortedTasks(root.tasks), root.projects)
         } catch (e) { /* keep whatever project names we already had */ }
       }
     }
     stderr: StdioCollector {
       id: projectsErr
       waitForEnd: true
+    }
+  }
+
+  // Cached label names for the quick-add preview only.
+  Process {
+    id: labelCacheProc
+    stdout: StdioCollector {
+      id: labelCacheOut
+      waitForEnd: true
+      onStreamFinished: {
+        try {
+          var parsed = JSON.parse(String(text || "").trim())
+          root.labelNamesCache = ((parsed && parsed.results) || []).map(function(label) { return label.name })
+          root.labelsFetchedAt = Date.now()
+        } catch (e) { /* keep the old cache */ }
+      }
     }
   }
 
@@ -986,11 +1340,23 @@ Panel {
     // optimistic strike-through for exactly that task, not whichever one
     // happens to be at the front of a since-mutated queue/list.
     property string pendingTaskId: ""
+    // Set by undo (u) while this task's close is still in flight.
+    property string reopenAfter: ""
+    property string reopenContent: ""
     stderr: StdioCollector {
       id: actionErr
       waitForEnd: true
     }
     onExited: function(exitCode) {
+      var reopenId = actionProc.reopenAfter
+      actionProc.reopenAfter = ""
+      if (reopenId !== "" && reopenId === actionProc.pendingTaskId) {
+        if (exitCode === 0) root.queueMutation("/tasks/" + encodeURIComponent(reopenId) + "/reopen", null,
+          "Restored “" + actionProc.reopenContent + "”")
+        else root.refresh()
+        Qt.callLater(root.processActionQueue)
+        return
+      }
       if (exitCode !== 0) {
         root.errorText = Model.errorMessageForExit(exitCode, actionErr.text)
         // The close didn't actually happen — don't let it still get
@@ -1022,15 +1388,29 @@ Panel {
   }
 
   Process {
-    id: editProc
+    id: updateProc
+    property string okText: ""
     stderr: StdioCollector {
-      id: editErr
+      id: updateErr
       waitForEnd: true
     }
     onExited: function(exitCode) {
-      if (exitCode !== 0) root.errorText = Model.errorMessageForExit(exitCode, editErr.text)
-      root.refresh()
+      if (exitCode !== 0) {
+        root.errorText = Model.errorMessageForExit(exitCode, updateErr.text)
+        if (root.statusText !== "" && !root.schedulePending) root.statusText = ""
+      } else if (updateProc.okText !== "") {
+        root.flashStatus(updateProc.okText)
+      }
+      if (root.mutationQueue.length > 0) Qt.callLater(root.processMutationQueue)
+      else root.refresh()
     }
+  }
+
+  Timer {
+    id: statusClearTimer
+    interval: 5000
+    repeat: false
+    onTriggered: if (!root.schedulePending) root.statusText = ""
   }
 
   Process {
@@ -1190,6 +1570,7 @@ Panel {
   }
 
   component StatValue: Text {
+    elide: Text.ElideRight
     color: root.contentForeground
     font.family: root.contentFontFamily
     font.pixelSize: Style.font.bodySmall
@@ -1344,20 +1725,23 @@ Panel {
       id: keyCatcher
       anchors.fill: parent
       clip: true
-      blocked: tokenField.activeFocus || filterField.activeFocus || quickAddField.activeFocus || root.recordingKeybind || confirmDialog.opened || root.editingTaskIndex !== -1 || root.helpOpen
+      blocked: tokenField.activeFocus || filterField.activeFocus || quickAddField.activeFocus || root.recordingKeybind || confirmDialog.opened || root.editingTaskIndex !== -1 || root.helpOpen || root.projectPickerOpen
       // First Escape backs out of Settings to the task list; a second one
       // (now that settingsView is false) closes the panel.
       onCloseRequested: {
+        if (root.schedulePending) { root.cancelSchedule(); return }
         if (root.settingsView) root.settingsView = false
         else root.close()
       }
       // Tab walks the Settings focus chain while Settings is showing, and
       // cycles the quick-view tabs otherwise.
       onTabRequested: function(direction) {
+        root.cancelSchedule()
         if (root.settingsView) root.moveSettingsFocus(direction)
         else root.cycleQuickView(direction)
       }
       onMoveRequested: function(dx, dy) {
+        root.cancelSchedule()
         if (dy === 0) return
         if (root.settingsView) root.moveSettingsFocus(dy)
         else root.moveTaskCursor(dy)
@@ -1368,6 +1752,7 @@ Panel {
       // that immediately follows doesn't also complete it. Space fires only
       // activateRequested, so it still completes on its own.
       onReturnRequested: {
+        root.cancelSchedule()
         if (root.settingsView) return
         root.suppressNextActivate = true
         root.openSelectedTaskInBrowser()
@@ -1386,9 +1771,12 @@ Panel {
       // Ui/PanelKeyCatcher.qml) — the physical Delete key has no printable
       // event.text so PanelKeyCatcher never sees it as a distinct key.
       onDeleteRequested: {
+        // x answers the reschedule prompt's "no key" case as a cancel.
+        if (root.schedulePending) { root.cancelSchedule(); return }
         if (!root.settingsView) root.requestDeleteSelected()
       }
       onTextKey: function(t) {
+        if (root.schedulePending) { root.handleScheduleKey(t); return }
         if (t === "?") { root.helpOpen = !root.helpOpen; return }
         if (t === "r" || t === "R") { root.refresh(); return }
         if (t === "p" || t === "P") { root.settingsView = !root.settingsView; return }
@@ -1399,8 +1787,14 @@ Panel {
         if (t === "q" || t === "Q") { quickAddField.forceActiveFocus(); return }
         if (t === "e" || t === "E") { root.startEditSelectedTask(); return }
         if (t === "t" || t === "T") { root.selectQuickView("today"); return }
+        if (t === "w" || t === "W") { root.selectQuickView("upcoming"); return }
         if (t === "i" || t === "I") { root.selectQuickView("inbox"); return }
-        if (t === "a" || t === "A") root.selectQuickView("all")
+        if (t === "a" || t === "A") { root.selectQuickView("all"); return }
+        if (t === "g" || t === "G" || t === "#") { root.openProjectPicker("filter"); return }
+        if (t === "m" || t === "M") { root.openProjectPicker("move"); return }
+        if (t === "s" || t === "S") { root.startSchedule(); return }
+        if (t === "u" || t === "U") { root.undoLastCompletion(); return }
+        if (t >= "1" && t <= "4") root.setSelectedPriority(Number(t))
       }
 
       Flickable {
@@ -1488,6 +1882,14 @@ Panel {
               anchors.right: parent.right
               anchors.verticalCenter: titleRow.verticalCenter
               spacing: Style.spacing.sm
+
+              PanelActionButton {
+                visible: root.apiToken !== "" && !root.settingsView
+                iconText: "#"
+                tooltipText: "Projects (g)"
+                foreground: root.contentForeground
+                onClicked: root.openProjectPicker("filter")
+              }
 
               PanelActionButton {
                 iconText: root.settingsView ? "✕" : "󰒓"
@@ -2067,6 +2469,7 @@ Panel {
                 text: root.quickAddText
                 onTextChanged: root.quickAddText = text
                 onAccepted: root.submitQuickAdd()
+                onActiveFocusChanged: if (activeFocus) root.ensureLabelNames()
                 // Escape here just leaves the field (back to normal keyboard
                 // nav) rather than falling through to the panel's own
                 // Escape, which would otherwise do nothing while blocked.
@@ -2078,6 +2481,33 @@ Panel {
                 text: root.quickAddSubmitting ? "Adding…" : "Add"
                 enabled: root.apiToken !== "" && !root.quickAddSubmitting && root.quickAddText.trim() !== ""
                 onClicked: root.submitQuickAdd()
+              }
+            }
+
+            // What Todoist is about to parse out of the quick-add text, built
+            // locally (Model.quickAddPreview) so typing costs no requests.
+            // Unknown #project / @label tokens are dimmed: Todoist leaves
+            // an unknown #word in the title, and creates unknown labels.
+            Flow {
+              width: parent.width
+              visible: root.quickAddText.trim() !== ""
+              height: visible ? implicitHeight : 0
+              spacing: Style.spacing.sm
+
+              Repeater {
+                model: root.quickAddPreviewParts
+                delegate: Text {
+                  required property var modelData
+                  text: modelData.kind === "due" ? ("Due " + modelData.text) : modelData.text
+                  textFormat: Text.PlainText
+                  opacity: modelData.unknown ? 0.5 : 1.0
+                  font.strikeout: modelData.kind === "project" && modelData.unknown === true
+                  color: modelData.kind === "priority"
+                    ? (modelData.level === 1 ? "#eb5757" : modelData.level === 2 ? "#f2b84b" : modelData.level === 3 ? "#4a90d2" : Qt.darker(root.contentForeground, 1.3))
+                    : Qt.darker(root.contentForeground, 1.3)
+                  font.family: root.contentFontFamily
+                  font.pixelSize: Style.font.caption
+                }
               }
             }
 
@@ -2097,9 +2527,12 @@ Panel {
               focusable: false
               foreground: root.contentForeground
               fontFamily: root.contentFontFamily
-              options: ["today", "inbox", "all"].map(function(v) {
-                return { value: v, label: v === "today" ? "Today" : v === "inbox" ? "Inbox" : "All" }
-              })
+              options: [
+                { value: "today", label: "Today" },
+                { value: "upcoming", label: "Week" },
+                { value: "inbox", label: "Inbox" },
+                { value: "all", label: "All" }
+              ]
               value: root.quickView
               onChanged: function(v) { root.selectQuickView(v) }
             }
@@ -2111,11 +2544,23 @@ Panel {
             PanelSectionHeader {
               // The Today view splits into its own OVERDUE/TODAY row-anchored
               // headers below instead of one generic label up here.
-              visible: root.apiToken !== "" && root.quickView !== "today"
+              visible: root.apiToken !== "" && !root.viewHasSections
               height: visible ? implicitHeight : 0
               text: root.quickViewLabel
               foreground: root.contentForeground
               fontFamily: root.contentFontFamily
+            }
+
+            Text {
+              visible: root.statusText !== ""
+              height: visible ? implicitHeight : 0
+              width: parent.width
+              text: root.statusText
+              textFormat: Text.PlainText
+              elide: Text.ElideRight
+              color: root.schedulePending ? Commons.Color.accent : Qt.darker(root.contentForeground, 1.2)
+              font.family: root.contentFontFamily
+              font.pixelSize: Style.font.caption
             }
 
             ListView {
@@ -2227,6 +2672,140 @@ Panel {
         }
       }
 
+      // Project picker: type to filter, ↑/↓ to move, Enter to pick, Esc to
+      // close. Filters the list (g / #) or moves the selected task (m).
+      Item {
+        id: projectPicker
+        anchors.fill: parent
+        visible: root.projectPickerOpen
+
+        Rectangle {
+          anchors.fill: parent
+          color: Util.alpha(Commons.Color.background, 0.75)
+
+          MouseArea {
+            anchors.fill: parent
+            onClicked: root.closeProjectPicker()
+          }
+
+          BorderSurface {
+            id: pickerCard
+            anchors.centerIn: parent
+            width: Math.min(parent.width - Style.space(24), Style.space(320))
+            height: Math.min(parent.height - Style.space(24), Style.space(380))
+            color: Commons.Color.popups.background
+            borderSpec: Border.flat(Commons.Color.accent, Style.normalBorderWidth)
+            radius: Style.cornerRadius
+            padding: Style.space(14)
+
+            MouseArea {
+              anchors.fill: parent
+              onClicked: {}
+            }
+
+            Column {
+              id: pickerColumn
+              anchors.fill: parent
+              anchors.topMargin: pickerCard.contentTopInset
+              anchors.rightMargin: pickerCard.contentRightInset
+              anchors.bottomMargin: pickerCard.contentBottomInset
+              anchors.leftMargin: pickerCard.contentLeftInset
+              spacing: Style.spacing.sm
+
+              Text {
+                text: root.projectPickerMode === "move" ? "Move task to…" : "Go to project"
+                font.bold: true
+                color: root.contentForeground
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.title
+              }
+
+              Text {
+                width: parent.width
+                text: root.projectPickerQuery !== "" ? root.projectPickerQuery : "Type to filter · ↑/↓ · Enter"
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                opacity: root.projectPickerQuery !== "" ? 1.0 : 0.6
+                color: root.contentForeground
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              PanelSeparator {
+                foreground: root.contentForeground
+              }
+
+              Text {
+                visible: root.projectPickerResults.length === 0
+                width: parent.width
+                text: root.projects.length === 0 ? "Loading projects…" : "No matching project."
+                color: Qt.darker(root.contentForeground, 1.3)
+                font.family: root.contentFontFamily
+                font.pixelSize: Style.font.bodySmall
+              }
+
+              ListView {
+                id: pickerList
+                width: parent.width
+                height: parent.height - y
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: root.projectPickerResults
+                currentIndex: root.projectPickerIndex
+                onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+
+                delegate: Item {
+                  id: pickerRow
+                  required property var modelData
+                  required property int index
+                  width: pickerList.width
+                  height: pickerText.implicitHeight + Style.spacing.sm * 2
+
+                  Rectangle {
+                    anchors.fill: parent
+                    radius: Style.cornerRadius
+                    visible: pickerRow.index === root.projectPickerIndex
+                    color: Style.hoverFillFor(root.contentForeground, Commons.Color.accent)
+                  }
+
+                  Text {
+                    id: pickerText
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Style.spacing.sm + pickerRow.modelData.depth * Style.space(12)
+                    anchors.rightMargin: Style.spacing.sm
+                    text: "#" + pickerRow.modelData.name
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.bold: root.projectPickerMode === "filter" && root.quickView === "project"
+                      && pickerRow.modelData.id === root.projectFilterId
+                    color: root.contentForeground
+                    font.family: root.contentFontFamily
+                    font.pixelSize: Style.font.body
+                  }
+
+                  MouseArea {
+                    anchors.fill: parent
+                    onClicked: root.chooseProject(pickerRow.modelData)
+                  }
+                }
+              }
+            }
+          }
+
+          Item {
+            id: projectPickerKeys
+            anchors.fill: parent
+            focus: root.projectPickerOpen
+            Keys.onPressed: function(event) {
+              root.handleProjectPickerKey(event)
+              event.accepted = true
+            }
+          }
+        }
+      }
+
       // Shortcuts help, toggled by "?" or the header's "?" button. Declared
       // last so it paints above everything, including the confirm dialog.
       Item {
@@ -2298,12 +2877,17 @@ Panel {
                     color: root.contentForeground
                     font.family: root.contentFontFamily
                     font.pixelSize: Style.font.bodySmall
-                    text: "Tab / Shift+Tab — cycle Today → Inbox → All\n"
-                      + "t / i / a — jump to Today / Inbox / All\n"
+                    text: "Tab / Shift+Tab — cycle Today → Week → Inbox → All\n"
+                      + "t / w / i / a — jump to Today / Week / Inbox / All\n"
+                      + "g or # — go to a project\n"
                       + "p — toggle Settings\n"
                       + "↑/↓ or k/j — move task selection\n"
                       + "Enter — open task on Todoist\n"
                       + "Space — complete task\n"
+                      + "u — undo last completion\n"
+                      + "1–4 — set priority p1–p4\n"
+                      + "s then t/m/w/n — reschedule: today, tomorrow, next week, no date\n"
+                      + "m — move task to another project\n"
                       + "e — edit task title\n"
                       + "x — delete task\n"
                       + "q — focus Add-a-task\n"

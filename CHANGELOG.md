@@ -2,6 +2,27 @@
 
 All notable user-facing changes to this plugin. Format loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## v1.17: Week view, projects, and keyboard triage
+
+### Added
+
+- **Week** tab: everything overdue or due in the next 7 days, grouped under a header per day (Today, Tomorrow, then "Wed 30 Dec" style). `w` jumps there.
+- **Project picker**: press `g` or `#` (or click the new **#** button) to jump to any project. Type to filter, arrows to move, Enter to open. Sub-projects are indented under their parent.
+- The **All** tab now groups tasks by project, in the same order as your Todoist sidebar.
+- **Undo completion**: `u` brings back the task you just completed. Press it again to go further back.
+- **Priority from the keyboard**: `1`–`4` sets the selected task to p1–p4.
+- **Reschedule**: `s`, then `t` (today), `m` (tomorrow), `w` (next week) or `n` (no date).
+- **Move task**: `m` opens the project picker and moves the selected task there.
+- **Quick-add preview**: while you type a new task, a line under the box shows the due date, priority, project and labels it's about to get. Unknown projects and new labels are dimmed. Runs locally, no extra API calls.
+- A short status line confirms what just happened ("Completed … · u to undo", "Moved to tomorrow").
+
+### Fixed
+
+- Views with more than 50 tasks were silently cut off at 50, and the bar count topped out at 50 too. The plugin now follows Todoist's pagination and loads every page.
+- After a refresh reorders the list, the keyboard selection now stays on the same task instead of the same row number.
+- Theme colors work again on Qt 6.12 (Omarchy 4.5 / 4.6 and later), where an unqualified `Color` started resolving to a new built-in Qt type. Thanks [@arthur-pbty](https://github.com/arthur-pbty) (#10).
+- Task titles, due labels and project/label lines from Todoist now always render as plain text, so markup in a shared project's task can't render or load remote images. Thanks [@igoodrich](https://github.com/igoodrich) (#9).
+
 ## v1.16 — Rotating status phrases are now optional
 
 ### Added

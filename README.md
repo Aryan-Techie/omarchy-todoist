@@ -59,21 +59,29 @@ constraints, and a few things that didn't work the first time.
 - Panel lists matching tasks, sorted by due date then priority, color-coded
   by Todoist priority (**p1 red, p2 yellow, p3 blue, p4 normal**). The Today
   view splits into **Overdue** and **Today** sections so you can tell at a
-  glance what's actually late.
+  glance what's actually late. **Week** groups the next 7 days by day, and
+  **All** groups every task by project in your sidebar order.
 - Each task shows its **#Project** and any **@labels** under the due date
   (toggle off in **Settings → General** if you'd rather keep the list bare).
 - The header's rotating status phrases ("Counting boxes", "Chasing
   deadlines", …) can be turned off from **Settings → General** if you find
   them distracting — the subtitle line just stays blank instead.
 - Click the circle next to a task to mark it complete (updates instantly,
-  syncs to Todoist in the background).
+  syncs to Todoist in the background). Completed one by mistake? Press `u`
+  to bring it back.
+- Triage without leaving the keyboard: `1`–`4` sets priority, `s` then
+  `t`/`m`/`w`/`n` reschedules to today, tomorrow, next week, or no date,
+  and `m` moves the selected task to another project.
 - Quick-add box uses Todoist's own Quick Add parser — `p1`–`p4` priority,
   `#Project`, `@label`, and natural-language due dates (`tomorrow at 5pm`,
   `next Monday`) all work exactly like typing into Todoist itself. A bare
   task with no date in it (`Buy milk`) defaults to due **today**. Labels
   match like the app's autocomplete: `@pm` finds a label named `PM 🇿🇦`,
-  so labels with spaces or emoji work too.
-- **Today / Inbox / All** quick-view tabs above the list, plus a custom
+  so labels with spaces or emoji work too. As you type, a preview line
+  under the box shows what's about to be set (due date, priority, project,
+  labels). The preview runs locally, so typing never makes extra requests.
+- **Today / Week / Inbox / All** quick-view tabs above the list, a project
+  picker (`g`, `#`, or the **#** button) to jump to any project, plus a custom
   [Todoist filter](https://www.todoist.com/help/articles/introduction-to-filters-V98wIH)
   field in Settings for anything more specific (defaults to `today | overdue`).
 - Settings view (gear icon) to paste your API token and manage the above.
@@ -122,7 +130,8 @@ point never shifts as your count changes.
 
 - **Open/close**: click the bar icon, your keyboard shortcut (see below), or
   `omarchy-shell shell toggle io.github.aryan-techie.todoist`.
-- Click **Today**, **Inbox**, or **All** to switch views.
+- Click **Today**, **Week**, **Inbox**, or **All** to switch views, or the
+  **#** button to pick a project.
 - Click a task's circle to mark it complete.
 - Type in the box at the top of the list and press Enter (or click **Add**)
   to create a task — see Quick Add syntax above (`p1`, `#Project`, dates).
@@ -140,12 +149,17 @@ The whole panel is operable without a mouse:
 | Key | Action |
 | --- | --- |
 | `Escape` | Back out of Settings to the task list (works from any Settings field too); press again to close the panel. While the Add-a-task box has focus, just leaves the box instead |
-| `Tab` / `Shift+Tab` | Cycle Today → Inbox → All. Inside Settings, instead walks every control in order — token field, Save/Remove token, filter field + Apply, keybind buttons, and the General/Advanced buttons and steppers — scrolling as needed to keep the focused control in view |
-| `t` / `i` / `a` | Jump straight to the Today, Inbox, or All view. Inside Settings, `t` opens Todoist in the browser instead |
+| `Tab` / `Shift+Tab` | Cycle Today → Week → Inbox → All. Inside Settings, instead walks every control in order — token field, Save/Remove token, filter field + Apply, keybind buttons, and the General/Advanced buttons and steppers — scrolling as needed to keep the focused control in view |
+| `t` / `w` / `i` / `a` | Jump straight to the Today, Week (next 7 days), Inbox, or All view. Inside Settings, `t` opens Todoist in the browser instead |
+| `g` or `#` | Open the project picker: type to filter, `↑`/`↓` to move, `Enter` to open that project, `Escape` to close |
 | `p` | Toggle Settings open/closed |
 | `↑`/`↓` or `k`/`j` | Move the selection up/down the task list |
 | `Enter` | Open the selected task on the Todoist website, then close the panel |
 | `Space` | Complete the selected task |
+| `u` | Undo the last completion (repeat to go further back) |
+| `1` – `4` | Set the selected task's priority to p1 – p4 |
+| `s`, then `t` / `m` / `w` / `n` | Reschedule the selected task to today, tomorrow, next week, or no date. `Escape` cancels |
+| `m` | Move the selected task to another project (opens the project picker) |
 | `e` | Edit the selected task's title in place |
 | `x` | Delete the selected task (asks for confirmation first) |
 | `q` | Jump into the Add-a-task box |
@@ -233,10 +247,15 @@ want your token gone too.
 ## Todoist API
 
 Uses the [Todoist API v1](https://developer.todoist.com/api/v1/):
-`GET /tasks/filter` (or plain `GET /tasks` for the All view), `POST
+`GET /tasks/filter` (or plain `GET /tasks` for the All view and
+`GET /tasks?project_id=` for a picked project, following `next_cursor` so
+long lists aren't cut off at one page), `GET /projects` for project names
+and the picker, `POST
 /tasks/quick` (Quick Add, natural-language parsing) for new tasks, `GET
 /labels` to match a new task's `@labels`, `POST /tasks/{id}` to edit a
-task's title or set those labels, `POST /tasks/{id}/close` to complete,
+task's title, priority, due date (`due_string`) or labels, `POST
+/tasks/{id}/move` to change its project, `POST /tasks/{id}/close` to
+complete, `POST /tasks/{id}/reopen` to undo a completion,
 `DELETE /tasks/{id}` to delete. `Enter` opens
 `https://app.todoist.com/app/task/{id}` in your default browser. The older
 REST API v2 was retired by Todoist in February 2026, so this plugin only

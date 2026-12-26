@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.aryan-techie.todoist",
   "name": "Todoist",
-  "version": "1.16.0",
+  "version": "1.17.0",
   "author": "aryan-techie",
   "license": "MIT",
-  "description": "Todoist task count in the bar, with a panel to view due/overdue tasks, check them off, and quick-add new ones.",
+  "description": "Todoist in the bar: a keyboard-first panel for today, the week ahead, and every project. Complete, undo, reprioritize, reschedule, move, and quick-add tasks.",
   "kinds": [
     "bar-widget"
   ],
